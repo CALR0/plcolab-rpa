@@ -9,6 +9,8 @@ fe-tool:
 
 Espejo de webapp/app.py::modulo_generar_excel + modulo_cargar_rndc.
 """
+import re
+
 import pandas as pd
 
 import settings as config  # agrega fe-tool al sys.path al importarse
@@ -80,15 +82,41 @@ def parsear(df):
     return facturas
 
 
+# Clientes cuyo NIT define el perfil cuando el consecutivo NO lo resuelve.
+# Drummond (800021308) y Drummond Energy (900786712) facturan por TSP. Se compara
+# por el NIT base (sin dígito de verificación), con startswith para tolerar el DV.
+PERFIL_POR_NIT = {
+    "800021308": "tsp",   # DRUMMOND LTD.
+    "900786712": "tsp",   # DRUMMOND ENERGY
+}
+
+
+def _perfil_fallback(d):
+    """Perfil cuando el consecutivo no lo definió (p.ej. consecutivos TSP fuera del
+    prefijo conocido como 119…/121…, que son del mismo contador que 120…):
+      1) por NIT del cliente (mapa PERFIL_POR_NIT),
+      2) por defecto TSP — casi toda la facturación es de Drummond/TSP y Elogia
+         SIEMPRE se reconoce antes por su consecutivo (101/0101).
+    Así la factura nunca queda 'sin resolver': siempre se genera y se envía."""
+    base = re.sub(r"\D", "", str(d.get("nit_cliente") or ""))
+    for nit, pf in PERFIL_POR_NIT.items():
+        if base.startswith(nit):
+            return pf
+    return "tsp"
+
+
 def perfil_de_factura(d):
-    """(perfil_dict, nombre) según la columna 'perfil' de la factura.
-    Estricto: si no es tsp/elogia, devuelve (None, "") → se marca para revisión."""
+    """(perfil_dict, nombre) para la factura.
+    - Elogia / TSP si el consecutivo lo definió (columna 'perfil').
+    - Si no, fallback por NIT del cliente / TSP por defecto, de modo que la factura
+      SIEMPRE se genere y se registre el envío (antes quedaba sin crear ni enviar)."""
     nom = (d.get("perfil") or "").strip().lower()
-    if nom == "tsp":
-        return PERFILES["ut_tsp"], "tsp"
     if nom == "elogia":
         return PERFILES["ut_elogia"], "elogia"
-    return None, ""
+    if nom == "tsp":
+        return PERFILES["ut_tsp"], "tsp"
+    nom = _perfil_fallback(d)
+    return PERFILES["ut_" + nom], nom
 
 
 # ─────────────────────────────────────────────────────────────────────────────
